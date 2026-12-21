@@ -35,6 +35,35 @@ def ensure_kaggle_auth():
 
 def main():
     ensure_kaggle_auth()
+
+    # Если сессия уже жива или стоит в очереди Kaggle — не трогаем её: delete+push
+    # сбрасывает позицию в очереди, и auto-heal каждые 6 ч не давал мозгу подняться
+    # (сессия сутками висела в QUEUED, письмо с красным крестом приходило каждые 6 ч).
+    # QUEUED/RUNNING — ожидаемое состояние, как исчерпанная квота: код 0, причина в
+    # логе. Ручная кнопка «Restart GOD brain» (workflow_dispatch) перезапускает
+    # независимо от статуса; GOD_FORCE_RESTART=1 force то же самое вручную.
+    force = (bool(os.environ.get("GOD_FORCE_RESTART"))
+             or os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")
+    api = None
+    st = ""
+    try:
+        import kaggle
+        api = kaggle.KaggleApi()
+        api.authenticate()
+        resp = api.kernels_status(KREF)
+        raw = resp.get("status", "") if isinstance(resp, dict) else getattr(resp, "status", "")
+        st = str(raw or "").rsplit(".", 1)[-1]   # enum приходит как «KernelWorkerStatus.QUEUED»
+        log("статус ядра:", st or "неизвестен")
+    except Exception as e:
+        log("не удалось спросить статус ядра:", repr(e))
+    if st in ("QUEUED", "RUNNING") and not force:
+        if st == "RUNNING":
+            log("мозг уже жив (RUNNING) — перезапуск не нужен")
+        else:
+            log("сессия в очереди Kaggle GPU (QUEUED) — не трогаю: удаление сбросило бы позицию в очереди")
+            log("мозг поднимется сам, как только Kaggle назначит сессию; auto-heal проверит через 6 ч")
+        return 0
+
     hf = os.environ.get("HF_TOKEN") or open(os.path.join(ROOT, ".agent", "hf_token")).read().strip()
     src = open(os.path.join(REPO, "kernel.py"), encoding="utf-8").read()
     pushdir = os.path.join(REPO, "_kagglepush")
@@ -44,9 +73,10 @@ def main():
     log("push-каталог собран (токен только там, он же в .gitignore)")
 
     try:
-        import kaggle
-        api = kaggle.KaggleApi()
-        api.authenticate()
+        if api is None:
+            import kaggle
+            api = kaggle.KaggleApi()
+            api.authenticate()
         api.kernels_delete(KREF, no_confirm=True)
         log("живая сессия убрана (delete) — свежая стартует сразу, без очереди")
     except Exception as e:
