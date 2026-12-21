@@ -1,11 +1,13 @@
 """
 GOD brain kernel — LLM-сервер «мозг» чата vasiliad.github.io/GOD.
 
-Платформа: Kaggle (GPU T4x2/P100, linux) — основной режим; локальный запуск
+Платформа: Kaggle TPU VM (enable_tpu: true, 96 vCPU / ~370 ГБ RAM, linux,
+CPU-сборка llama.cpp с AVX-512/AMX, тег tpu-vm-cpu) — основной режим;
+при наличии NVIDIA GPU автоматически используется CUDA-сборка; локальный запуск
 (Windows/CPU) — режим самопроверки (GOD_LOCAL_TEST=1, крошечная модель).
 
 Поток ядро:
-  1) скачать свежую сборку llama.cpp (ubuntu-cuda) и GGUF модели
+  1) скачать свежую сборку llama.cpp (ubuntu-x64 / ubuntu-cuda) и GGUF модели
   2) поднять llama-server (OpenAI-совместимый, /v1/chat/completions, /health)
   3) пробросить наружу туннелем cloudflared (quick tunnel, без аккаунта)
   4) самопроверка: реальный запрос через туннель + CORS-проверка
@@ -35,12 +37,21 @@ MDL_DIR = os.path.join(DL_BASE, "model")
 
 
 def have_nvidia():
-    """GPU-сессия Kaggle или нет (TPU-сессии и чистый CPU идут через CPU-сборку:
-    у TPU VM v3-8 — 96 vCPU и ~330ГБ RAM, 12B Q5 на них идёт со скоростью ~10-20 ток/с;
-    сами TPU-чипы llama.cpp не поддерживает)."""
-    if IS_WIN or LOCAL_TEST:
+    """Реальная GPU-сессия Kaggle или нет (TPU VM и чистый CPU идут через CPU-сборку:
+    у TPU VM — 96 vCPU и ~370 ГБ RAM, 12B Q5 на них идёт со скоростью ~10-20 ток/с;
+    сами TPU-чипы llama.cpp не поддерживает). Проверяем не только наличие бинарника
+    nvidia-smi в образе, но и успешный код возврата `nvidia-smi -L`."""
+    if IS_WIN or LOCAL_TEST or shutil.which("nvidia-smi") is None:
         return False
-    return shutil.which("nvidia-smi") is not None
+    try:
+        return subprocess.run(
+            ["nvidia-smi", "-L"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).returncode == 0
+    except Exception:
+        return False
 
 if LOCAL_TEST:
     MODEL_REPO = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
@@ -148,6 +159,10 @@ def start_server(exe, model_path):
     GPU = have_nvidia()
     def spawn():
         env = dict(os.environ)
+        if not IS_WIN:
+            exe_dir = os.path.dirname(exe)
+            ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{exe_dir}:{ld}" if ld else exe_dir
         cmd = [exe, "-m", model_path, "--host", "127.0.0.1", "--port", str(PORT),
                "-c", "8192" if LOCAL_TEST else "20480",
                "--parallel", "1",
@@ -158,7 +173,11 @@ def start_server(exe, model_path):
             # NOTE: '-fa' в сборках >=2026 требует значение ('on'/'off'/'auto');
             # по умолчанию 'auto' — флаг не задаём вообще
         elif not IS_WIN:
-            cmd += ["-t", str(max(2, (os.cpu_count() or 4) - 2))]
+            ncpu = os.cpu_count() or 4
+            # На 96-vCPU TPU VM (48 физ. ядер × 2 SMT) генерация упирается в ПСП памяти:
+            # число физических ядер избегает барьерной конкуренции гиперпотоков.
+            threads = ncpu // 2 if ncpu >= 32 else max(2, ncpu - 2)
+            cmd += ["-t", str(threads)]
         log("cmd:", " ".join(cmd))
         return subprocess.Popen(cmd, stdout=open(os.path.join(WORK, "server.log"), "w"),
                                 stderr=subprocess.STDOUT, env=env)

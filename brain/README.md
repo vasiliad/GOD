@@ -1,9 +1,12 @@
 # GOD brain — LLM-мозг чата на бесплатном Kaggle
 
 Назначение: живой режим чата на https://vasiliad.github.io/GOD/ работает через
-LLM-сервер, который крутится в Kaggle-ноутбуке (аккаунт vasiliadi911, бесплатный
-GPU T4x2/P100, ~30 ч/неделю, сессия ≤12 ч). HF-пути (Space/router) закрыты без
-PRO/кредитов — проверено 2026-10-19: Space-creation отдаёт 402 даже на cpu-basic.
+LLM-сервер, который крутится в Kaggle TPU VM в CPU-режиме (аккаунт vasiliadi911,
+`enable_gpu: false, enable_tpu: true`, 96 vCPU / ~370 ГБ RAM, ~20 ч/неделю,
+сессия ≤9 ч, тег `tpu-vm-cpu`; старые TPU-задачи `LMLM` и `malysh` остановлены).
+Миграция с Kaggle GPU T4x2 выполнена 2026-12-22 из-за зависания batch-очереди GPU
+на стороне Kaggle. HF-пути (Space/router) закрыты без PRO/кредитов — проверено
+2026-10-19: Space-creation отдаёт 402 даже на cpu-basic.
 
 ## Архитектура
 
@@ -11,7 +14,7 @@ PRO/кредитов — проверено 2026-10-19: Space-creation отда�
         ↓ POST /v1/chat/completions (OpenAI-формат, ключ-константа из brain.json)
     cloudflared quick tunnel (https://xxx.trycloudflare.com, без аккаунта)
         ↓
-    llama-server (llama.cpp, Qwen2.5-14B-Instruct q4_k_m, --api-key, CORS *)
+    llama-server (llama.cpp Ubuntu x64 CPU AVX-512/AMX, DictaLM-3.0-Nemotron-12B-Instruct Q5_K_M, --api-key, CORS *)
         ↓ heartbeat каждые 15 мин (ts)
     HF-датасет arabyan/god-brain-status → brain.json {url,key,model,ts,ok}
 
@@ -30,11 +33,11 @@ PRO/кредитов — проверено 2026-10-19: Space-creation отда�
 
 ## Запуск / перезапуск мозга
 
-1. Раз в ~12 ч сессия Kaggle умирает (лимит) — мозг засыпает, brain.json
-   протухает, страница это видит (🔴) и отвечает корпусом.
-2. Перезапуск: https://www.kaggle.com/code/vasiliadi911/god-brain → Run All
-   (или `kaggle kernels push` из этого каталога с подстановкой токена).
-3. Первый ответ после старта ~3-6 мин (загрузка модели в VRAM).
+1. Раз в ~9 ч сессия Kaggle TPU VM закрывается по лимиту — мозг засыпает,
+   brain.json протухает, страница это видит (🔴) и честно сообщает, что мозг спит.
+2. Перезапуск: GitHub Actions → «Restart GOD brain» → Run workflow
+   (или `python brain/restart_brain.py` локально).
+3. Первый ответ после старта ~2-5 мин (скачивание и загрузка GGUF в RAM).
 
 ## Локальная самопроверка ядра (Windows, крошечная модель)
 
@@ -44,8 +47,10 @@ PRO/кредитов — проверено 2026-10-19: Space-creation отда�
 
 Пишет статус в тестовый файл того же датасета, туннель настоящий.
 
-## Экспериментальный TPU
+## Режим TPU VM (основной с 2026-12-22)
 
-TPU VM v3-8 (128 ГБ HBM) на аккаунте есть (`malysh-tpu-probe`), но у torch_xla
-на v3-8 нет KV-cache → генерация минутная; GPU+llama.cpp надёжнее. Для попытки:
-заменить скачивание на jax/maxtext-стек — отдельная задача.
+Нативный инференс на TPU-чипах через `torch_xla` забракован (нет KV-cache →
+генерация минутная), поэтому TPU VM используется как мощный CPU-хост (96 vCPU,
+~370 ГБ RAM): `llama.cpp` (`bin-ubuntu-x64`, 48 физических потоков) крутит
+`DictaLM-3.0-Nemotron-12B-Instruct-Q5_K_M.gguf` со скоростью ~10-20 ток/с в
+отдельной от T4x2 очереди планировщика Kaggle.

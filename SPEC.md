@@ -154,7 +154,7 @@ C:\GOD2\
 | Инференс (живой мозг) | `llama.cpp` (`llama-server`) в Kaggle-ноутбуке; модель **DictaLM-3.0-Nemotron-12B-Instruct** (GGUF Q5_K_M) |
 | Fine-tuning | **не запускался** — выбран RAG (гибридный retrieval по корпусу + композиция ответа моделью) |
 | Датасет | 2 050 размеченных эпизодов (мастер-корпус v2, 17-полевой контракт); reasoning-датасет v1 забракован |
-| GPU | локально RTX 5090 Laptop 24GB VRAM (эксперименты v1); в бою — бесплатный Kaggle GPU (T4x2/P100) |
+| GPU / Вычислитель | локально RTX 5090 Laptop 24GB VRAM (эксперименты v1); в бою — бесплатная Kaggle TPU VM в CPU-режиме (96 vCPU, ~370 ГБ RAM, `enable_tpu: true`, с 2026-12-22) |
 | Вывод | JSON (корпус, аналитика), CSV (Excel-совместимый), статический сайт GitHub Pages + браузерный retrieval |
 
 ---
@@ -179,10 +179,10 @@ YHWH Shammah, YHWH Mekadishkem, Pachad Yitzhak, Avir Yaakov
 | Sefaria API | ✅ Открытый, без токена (текст Танаха — «Miqra according to the Masorah», CC BY-SA 4.0) |
 | DSS корпус | ❌ Не подключён: открытых лицензированных транскрипций нет (`data/dss/_index.json` = `{}`) |
 | HuggingFace | ✅ Публичные модели и датасеты (DictaLM-3.0-Nemotron-12B, `arabyan/tanakh-audio`, `arabyan/god-brain-status`) |
-| Kaggle API | ✅ Бесплатный GPU для живого мозга (перезапуск — workflow «Restart GOD brain») |
+| Kaggle API | ✅ Бесплатная TPU VM (96 vCPU, CPU-режим `llama.cpp`) для живого мозга (перезапуск — workflow «Restart GOD brain») |
 | Gemini API | ❌ Не используем |
 | LM Studio | ⚠️ Использовался только в v1 (генерация датасета); в текущей поставке не нужен — инференс через `llama.cpp` на Kaggle |
-| GPU (RTX 5090) | ✅ 24 GB VRAM — локальные эксперименты v1; в бою — бесплатный Kaggle GPU |
+| GPU (RTX 5090) | ✅ 24 GB VRAM — локальные эксперименты v1; в бою — бесплатная Kaggle TPU VM (CPU-режим) |
 
 ---
 
