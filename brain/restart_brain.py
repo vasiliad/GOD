@@ -116,7 +116,17 @@ def main():
             log("...пульс:", d.get("ok"), "| возраст, мин:", int((time.time() - d.get("ts", 0)) / 60))
         except Exception as e:
             log("...ещё нет:", e)
-    log("мозг не поднялся за 20 мин — открой kaggle.com/code/" + KREF + " и смотри лог сессии")
+    end_st = ""
+    try:
+        resp = api.kernels_status(KREF)
+        raw = resp.get("status", "") if isinstance(resp, dict) else getattr(resp, "status", "")
+        end_st = str(raw or "").rsplit(".", 1)[-1]
+    except Exception as e:
+        log("не удалось перепроверить финальный статус ядра:", repr(e))
+    if end_st in ("QUEUED", "RUNNING"):
+        log(f"через 20 мин ядро в статусе {end_st} (сбоя нет) — сессия оставлена в очереди/старте, мозг опубликует пульс сам после выдачи TPU VM")
+        return 0
+    log("мозг не поднялся за 20 мин (статус: " + (end_st or "неизвестен") + ") — открой kaggle.com/code/" + KREF + " и смотри лог сессии")
     return 1
 
 
