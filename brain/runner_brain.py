@@ -17,7 +17,7 @@
 
 Удалить brain/RUNNER_BRAIN — вернуть единственный мозг на Kaggle TPU.
 """
-import json, os, re, shutil, subprocess, sys, tarfile, time, urllib.request
+import json, os, re, shutil, subprocess, sys, tarfile, time, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kernel as k
@@ -86,6 +86,36 @@ def tunnel_healthy(url):
             return r.status == 200
     except Exception:
         return False
+
+
+def setup_model_patient():
+    """k.setup_model + ретраи и защита от полуфайла: HF отдал 504 Gateway Time-out на середине
+    8.76 ГБ (запуск 12:14 UTC), а kernel.download пишет прямо в целевой путь — повтор после
+    обрыва увидел бы «файл уже есть». Качаем в *.part, 4 попытки, переименование после успеха."""
+    os.makedirs(k.MDL_DIR, exist_ok=True)
+    paths = []
+    for fn in k.MODEL_FILES:
+        url = f"https://huggingface.co/{k.MODEL_REPO}/resolve/main/{urllib.parse.quote(fn)}"
+        p = os.path.join(k.MDL_DIR, fn)
+        if not (os.path.exists(p) and os.path.getsize(p) > 0):
+            part = p + ".part"
+            last = None
+            for attempt in range(4):
+                try:
+                    if os.path.exists(part):
+                        os.remove(part)
+                    k.download(url, part)
+                    os.replace(part, p)
+                    last = None
+                    break
+                except Exception as e:
+                    last = e
+                    log("модель: попытка %d/4 не удалась: %r" % (attempt + 1, e))
+                    time.sleep(10)
+            if last is not None:
+                raise last
+        paths.append(p)
+    return paths[0]
 
 
 def self_test_patient(url):
@@ -163,7 +193,7 @@ def main():
     last_pub = time.time()
     try:
         exe = setup_llamacpp()
-        model_path = k.setup_model()
+        model_path = setup_model_patient()
         srv = k.start_server(exe, model_path)
         url = k.start_tunnel()
         self_test_patient(url)
