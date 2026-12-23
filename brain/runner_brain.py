@@ -17,7 +17,7 @@
 
 Удалить brain/RUNNER_BRAIN — вернуть единственный мозг на Kaggle TPU.
 """
-import json, os, shutil, subprocess, sys, time, urllib.request
+import json, os, re, shutil, subprocess, sys, tarfile, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kernel as k
@@ -88,6 +88,42 @@ def tunnel_healthy(url):
         return False
 
 
+def latest_llamacpp_no_api():
+    """Тег дневной сборки llama.cpp без api.github.com: на раннере общий IP и анонимный
+    лимит API исчерпан (403 rate limit exceeded — проверено на первом запуске).
+    Теги bNNNNN берём из Atom-ленты релизов GitHub; у самых свежих ассеты могут ещё
+    не собраться — проверяем HEAD'ом и берём первый готовый."""
+    req = urllib.request.Request("https://github.com/ggml-org/llama.cpp/releases.atom",
+                                 headers={"User-Agent": "god-brain-runner"})
+    feed = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+    for tag in re.findall(r"releases/tag/(b\d+)", feed):
+        url = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/llama-{tag}-bin-ubuntu-x64.tar.gz"
+        try:
+            h = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "god-brain-runner"})
+            with urllib.request.urlopen(h, timeout=30) as r:
+                if r.status == 200:
+                    return tag, url
+        except Exception:
+            continue
+    raise RuntimeError("не нашли ассет llama.cpp ubuntu-x64 в ленте релизов")
+
+
+def setup_llamacpp():
+    tag, url = latest_llamacpp_no_api()
+    log("llama.cpp build:", tag, "| ускоритель: CPU-раннер (без NVIDIA)")
+    os.makedirs(k.BIN_DIR, exist_ok=True)
+    dest = os.path.join(k.BIN_DIR, "llama_dist")
+    k.download(url, dest + ".tar.gz")
+    with tarfile.open(dest + ".tar.gz") as t:
+        t.extractall(dest)
+    for root, _, files in os.walk(dest):
+        if "llama-server" in files:
+            p = os.path.join(root, "llama-server")
+            os.chmod(p, 0o755)
+            return p
+    raise RuntimeError("llama-server не найден в сборке")
+
+
 def main():
     os.environ.setdefault("GOD_THREADS", str(os.cpu_count() or 4))
     log("=== GOD brain: резервный мозг на раннере GitHub Actions ===")
@@ -112,7 +148,7 @@ def main():
         return 1
     last_pub = time.time()
     try:
-        exe = k.setup_llamacpp()
+        exe = setup_llamacpp()
         model_path = k.setup_model()
         srv = k.start_server(exe, model_path)
         url = k.start_tunnel()
