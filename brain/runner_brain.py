@@ -80,6 +80,29 @@ def free_disk():
         log("очистка диска не удалась:", repr(e))
 
 
+def dispatch_next():
+    """Self-relay (эстафета без cron): дёргаем workflow_dispatch keeper-workflow через
+    GitHub API. Новый запуск встаёт в concurrency-группу god-brain-runner как pending и
+    стартует сразу после конца текущего job'а — cron GitHub на этом репо опаздывает на
+    часы, на него не полагаемся (он остаётся подстраховкой на случай краха джоба).
+    Нужен GH_TOKEN = github.token с правом actions: write (см. brain-keeper.yml/auto-heal.yml)."""
+    tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    repo = os.environ.get("GITHUB_REPOSITORY", "vasiliad/GOD")
+    if not tok:
+        log("GH_TOKEN нет — self-relay пропущен (подстрахует cron keeper)")
+        return
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/actions/workflows/brain-keeper.yml/dispatches",
+            data=json.dumps({"ref": "master"}).encode(),
+            headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                     "Content-Type": "application/json", "User-Agent": "god-brain-runner"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            log("self-relay: следующий keeper-запуск поставлен (HTTP %d)" % r.status)
+    except Exception as e:
+        log("self-relay не удался (подстрахует cron keeper):", repr(e))
+
+
 def tunnel_healthy(url):
     try:
         with urllib.request.urlopen(url + "/health", timeout=20) as r:
@@ -206,6 +229,7 @@ def main():
                        "model": k.MODEL_REPO, "accel": ACCEL, "error": repr(e)})
         except Exception:
             pass
+        dispatch_next()   # быстрый повтор: следующий keeper-запуск встанет pending и стартует сразу
         return 1
 
     status = {"ok": True, "url": url, "key": k.API_KEY, "model": k.MODEL_REPO,
@@ -257,7 +281,8 @@ def main():
                    "model": k.MODEL_REPO, "accel": ACCEL, "error": None})
     except Exception as e:
         log("финальный starting не опубликован:", repr(e))
-    log("бюджет исчерпан — сессия завершена, эстафета следующему запуску расписания")
+    log("бюджет исчерпан — сессия завершена, передаю эстафету через self-relay")
+    dispatch_next()
     return 0
 
 

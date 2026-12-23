@@ -14,6 +14,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write          # github.token для self-relay раннер-мозга (апдейт brain-keeper)
 
 jobs:
   heal:
@@ -41,4 +42,5 @@ jobs:
         env:
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: python brain/restart_brain.py

@@ -1,20 +1,26 @@
 name: GOD brain keeper
 
-# Частый cron-держатель резервного мозга на раннере (маркер brain/RUNNER_BRAIN).
-# Штатное расписание auto-heal ('0 */6 * * *') GitHub на этом репо опаздывает на часы
-# (12:00→13:13, 18:00→22:38, 00:00→04:08 — история runs), поэтому эстафета по нему
-# рвётся. Здесь триггер каждые ~6 минут + общая с auto-heal concurrency-группа
-# god-brain-runner: в группе одновременно один работающий запуск мозга и один
-# pending. Пока мозг жив по пульсу — Check brain health = alive, job завершается
-# за секунды (тяжёлые шаги пропущены). Когда сессия отжила бюджет (~5 ч 40 мин,
-# brain/runner_brain.py) — она публикует phase:"starting" и выходит; pending-запуск
-# стартует мгновенно и поднимает мозг заново (~3–4 мин).
-# Ручной запуск: Actions → GOD brain keeper → Run workflow.
+# Держатель резервного мозга на раннере (маркер brain/RUNNER_BRAIN).
+# Эстафета сессий БЕЗ опоры на cron: в конце бюджета (~5 ч 40 мин) brain/runner_brain.py
+# публикует phase:"starting" и сам дёргает workflow_dispatch этого workflow (self-relay
+# через github.token, actions: write) — новый запуск встаёт в concurrency-группу
+# god-brain-runner как pending и стартует сразу после конца текущего job'а (~3–4 мин
+# на подъём). Cron '*/6 * * * *' — подстраховка на случай краха джоба (GitHub-планировщик
+# на этом репо опаздывает на часы: 12:00→13:13, 18:00→22:38, 00:00→04:08 — история runs).
+# Пока мозг жив по пульсу — Check brain health = alive, job завершается за секунды
+# (checkout/setup-python/pip/runner_brain пропущены).
+# Ручной запуск: Actions → GOD brain keeper → Run workflow (test_relay=true — проверка
+# self-relay: дёрнуть dispatch и выйти).
 
 on:
   schedule:
-    - cron: '*/6 * * * *'   # каждые 6 минут (каноническая запись: range+step GitHub мог не принять)
-  workflow_dispatch: {}
+    - cron: '*/6 * * * *'   # каждые 6 минут (подстраховка)
+  workflow_dispatch:
+    inputs:
+      test_relay:
+        description: "Проверка self-relay: дёрнуть dispatch keeper и выйти"
+        type: boolean
+        default: false
 
 concurrency:
   group: god-brain-runner
@@ -22,6 +28,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write          # github.token для self-relay (dispatch keeper из runner_brain.py)
 
 jobs:
   brain:
@@ -47,4 +54,10 @@ jobs:
         if: steps.check.outputs.status != 'alive'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: python -u brain/runner_brain.py
+      - name: Self-relay test
+        if: inputs.test_relay == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -c "import sys; sys.path.insert(0,'brain'); import runner_brain as rb; rb.dispatch_next()"
