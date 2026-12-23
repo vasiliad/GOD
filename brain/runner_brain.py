@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Резервный мозг GOD на раннере GitHub Actions (CPU, 4 vCPU / 16 ГБ RAM).
+
+Включается маркером brain/RUNNER_BRAIN: пока маркер лежит в репо, workflow
+«Auto-heal GOD brain» (расписание каждые 6 ч или ручной Run workflow) вместо
+перезапуска Kaggle-ядра поднимает мозг прямо на раннере:
+
+  - llama.cpp CPU-сборка (ubuntu-x64) + тот же GGUF DictaLM 12B Q5_K_M;
+  - llama-server на всех vCPU раннера (GOD_THREADS), контекст как на Kaggle;
+  - cloudflared quick tunnel + пульс в HF (accel: github-cpu);
+  - бюджет сессии — до следующего слота расписания (00/06/12/18 UTC) минус
+    5 мин, но не больше 340 мин (лимит job'а 6 ч); под конец публикует
+    phase:"starting" (жёлтый «стартую» на странице) и выходит — следующий
+    запуск расписания подхватывает эстафету;
+  - если пульс перехватил другой мозг (ожил Kaggle TPU VM) — молча уступает,
+    не трогая чужой пульс.
+
+Удалить brain/RUNNER_BRAIN — вернуть единственный мозг на Kaggle TPU.
+"""
+import json, os, shutil, subprocess, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kernel as k
+
+ACCEL = "github-cpu"
+BUDGET_MAX_MIN = 340      # 5 ч 40 мин: запас 20 мин до жёсткого лимита job'а (6 ч)
+HEARTBEAT_S = 300         # пульс каждые 5 мин (страница считает мозг живым < 60 мин)
+CRON_HOURS_UTC = (0, 6, 12, 18)   # .github/workflows/auto-heal.yml: cron '0 */6 * * *'
+STATUS_URL = "https://huggingface.co/datasets/arabyan/god-brain-status/resolve/main/brain.json"
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def current_pulse():
+    try:
+        req = urllib.request.Request(STATUS_URL, headers={"User-Agent": "god-brain-runner"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read())
+    except Exception as e:
+        log("пульс не прочитан:", repr(e))
+        return None
+
+
+def budget_minutes():
+    """Минут работы до следующего слота расписания (минус 5 мин запаса), не больше 340.
+    Так эстафета ложится ровно в cron: сессия заканчивается прямо перед следующим запуском."""
+    now = time.time()
+    g = time.gmtime(now)
+    minutes = None
+    for h in CRON_HOURS_UTC:
+        if (h, 0) > (g.tm_hour, g.tm_min):
+            minutes = (h - g.tm_hour) * 60 - g.tm_min - g.tm_sec / 60.0
+            break
+    if minutes is None:
+        minutes = (24 - g.tm_hour) * 60 - g.tm_min - g.tm_sec / 60.0
+    if minutes <= 25:            # слот почти наступил — работаем полный цикл, а тот запуск пропустит живой пульс
+        return BUDGET_MAX_MIN
+    return min(BUDGET_MAX_MIN, int(minutes - 5))
+
+
+def ensure_hf():
+    try:
+        import huggingface_hub  # noqa: F401
+    except ImportError:
+        log("нет huggingface_hub — ставлю (pip, ~10 с)...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub"], check=True)
+
+
+def free_disk():
+    """На ubuntu-раннере всего ~14 ГБ диска — сносим ненужные SDK образа (приёмы из доков Actions)."""
+    try:
+        os.system("sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost "
+                  "/opt/hostedtoolcache/CodeQL >/dev/null 2>&1")
+        base = k.DL_BASE if os.path.isdir(k.DL_BASE) else "/"
+        st = shutil.disk_usage(base)
+        log("диск: свободно %.1f ГБ" % (st.free / 1e9))
+    except Exception as e:
+        log("очистка диска не удалась:", repr(e))
+
+
+def tunnel_healthy(url):
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=20) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def main():
+    os.environ.setdefault("GOD_THREADS", str(os.cpu_count() or 4))
+    log("=== GOD brain: резервный мозг на раннере GitHub Actions ===")
+    log("vCPU:", os.cpu_count(), "| GOD_THREADS:", os.environ["GOD_THREADS"],
+        "| HF_TOKEN:", "есть" if k.HF_TOKEN and not str(k.HF_TOKEN).startswith("__") else "НЕТ")
+
+    p = current_pulse() or {}
+    if p.get("ok") and time.time() - (p.get("ts") or 0) < 1500:
+        log("мозг уже жив по пульсу (accel=%s) — резервный раннер не нужен" % p.get("accel"))
+        return 0
+
+    t0 = time.time()
+    budget = budget_minutes()
+    log("бюджет сессии: %d мин" % budget)
+    ensure_hf()
+    free_disk()
+    try:
+        k.publish({"ok": False, "phase": "starting", "url": None, "key": k.API_KEY,
+                   "model": k.MODEL_REPO, "accel": ACCEL, "error": None})
+    except Exception as e:
+        log("пульс starting не опубликован:", repr(e))
+        return 1
+    last_pub = time.time()
+    try:
+        exe = k.setup_llamacpp()
+        model_path = k.setup_model()
+        srv = k.start_server(exe, model_path)
+        url = k.start_tunnel()
+        k.self_test(url)
+    except Exception as e:
+        log("ОШИБКА запуска:", repr(e))
+        try:
+            k.publish({"ok": False, "phase": "error", "url": None, "key": k.API_KEY,
+                       "model": k.MODEL_REPO, "accel": ACCEL, "error": repr(e)})
+        except Exception:
+            pass
+        return 1
+
+    status = {"ok": True, "url": url, "key": k.API_KEY, "model": k.MODEL_REPO,
+              "accel": ACCEL, "model_files": k.MODEL_FILES, "error": None}
+    k.publish(status)
+    last_pub = time.time()
+    log("ГОТОВО: мозг онлайн на раннере -> %s | старт за %.0f с" % (url, last_pub - t0))
+
+    while time.time() - t0 < budget * 60:
+        time.sleep(60)
+        # 1) эстафету перехватил другой мозг (ожил Kaggle TPU) — уходим, чужой пульс не трогаем
+        p = current_pulse()
+        if p and p.get("url") != url and (p.get("ts") or 0) > last_pub + 1 \
+                and (p.get("ok") or p.get("phase") == "starting"):
+            log("пульс перехватил другой мозг (accel=%s) — уступаю, пульс не трогаю" % p.get("accel"))
+            return 0
+        # 2) плановый пульс + самолечение сервера/туннеля
+        if time.time() - last_pub < HEARTBEAT_S:
+            continue
+        alive = k.server_alive()
+        if alive and not tunnel_healthy(url):
+            log("туннель мёртв снаружи — перезапускаю cloudflared")
+            try:
+                url = k.start_tunnel()
+                k.self_test(url)
+                status = dict(status, url=url)
+            except Exception as e:
+                log("переподнять туннель не удалось:", repr(e))
+        try:
+            k.publish(dict(status, ok=alive))
+            last_pub = time.time()
+        except Exception as e:
+            log("пульс не опубликован:", repr(e))
+        if not alive:
+            log("llama-server не отвечает — перезапускаю")
+            try:
+                srv.kill()
+            except Exception:
+                pass
+            try:
+                srv = k.start_server(exe, model_path)
+                k.publish(dict(status, ok=True))
+                last_pub = time.time()
+            except Exception as e:
+                log("llama-server не поднялся заново:", repr(e))
+
+    try:
+        k.publish({"ok": False, "phase": "starting", "url": None, "key": k.API_KEY,
+                   "model": k.MODEL_REPO, "accel": ACCEL, "error": None})
+    except Exception as e:
+        log("финальный starting не опубликован:", repr(e))
+    log("бюджет исчерпан — сессия завершена, эстафета следующему запуску расписания")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

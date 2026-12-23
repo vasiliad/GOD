@@ -36,6 +36,16 @@ def ensure_kaggle_auth():
 def main():
     ensure_kaggle_auth()
 
+    # Резервный мозг на раннере GitHub Actions: маркер brain/RUNNER_BRAIN + запуск из
+    # workflow «Auto-heal GOD brain» (расписание или ручной Run workflow). Kaggle-ядро
+    # при этом не трогаем вообще; ручная кнопка «Restart GOD brain» работает как раньше.
+    if os.path.exists(os.path.join(REPO, "RUNNER_BRAIN")) \
+            and os.environ.get("GITHUB_WORKFLOW") == "Auto-heal GOD brain":
+        sys.path.insert(0, REPO)
+        import runner_brain
+        log("маркер brain/RUNNER_BRAIN: включаю резервный мозг на раннере GitHub Actions")
+        return runner_brain.main()
+
     # Если сессия уже жива или стоит в очереди Kaggle — не трогаем её: delete+push
     # сбрасывает позицию в очереди, и auto-heal каждые 6 ч не давал мозгу подняться
     # (сессия сутками висела в QUEUED, письмо с красным крестом приходило каждые 6 ч).

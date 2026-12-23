@@ -54,3 +54,24 @@ LLM-сервер, который крутится в Kaggle TPU VM в CPU-реж
 ~370 ГБ RAM): `llama.cpp` (`bin-ubuntu-x64`, 48 физических потоков) крутит
 `DictaLM-3.0-Nemotron-12B-Instruct-Q5_K_M.gguf` со скоростью ~10-20 ток/с в
 отдельной от T4x2 очереди планировщика Kaggle.
+
+## Резервный мозг на раннере GitHub Actions (маркер `brain/RUNNER_BRAIN`)
+
+Пока в репо лежит маркер `brain/RUNNER_BRAIN`, workflow «Auto-heal GOD brain»
+(расписание каждые 6 ч или ручной Run workflow: Actions → Auto-heal GOD brain →
+Run workflow) вместо перезапуска Kaggle-ядра поднимает мозг прямо на раннере
+(ubuntu-latest: 4 vCPU / 16 ГБ RAM / ~14 ГБ диска; публичное репо — бесплатно):
+
+- `brain/runner_brain.py` переиспользует функции `kernel.py`: llama.cpp CPU-сборка
+  ubuntu-x64, тот же GGUF DictaLM 12B Q5_K_M, llama-server на `GOD_THREADS`,
+  cloudflared-туннель, самопроверка через туннель, пульс в HF с `accel: github-cpu`;
+- бюджет сессии — до следующего слота расписания (00/06/12/18 UTC) минус 5 мин,
+  максимум 340 мин (лимит job'а 6 ч): в конце пульс переводится в
+  `phase:"starting"` (жёлтый «стартую» на странице), следующий запуск расписания
+  подхватывает эстафету;
+- если пульс перехватил другой мозг (ожил Kaggle TPU VM) — раннер уступает и
+  выходит, не трогая чужой пульс;
+- ручная кнопка «Restart GOD brain» и локальный `restart_brain.bat` работают как
+  раньше (перезапуск Kaggle-ядра).
+
+Удалить `brain/RUNNER_BRAIN` — вернуть единственный мозг на Kaggle TPU.

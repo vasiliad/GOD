@@ -176,7 +176,8 @@ def start_server(exe, model_path):
             ncpu = os.cpu_count() or 4
             # На 96-vCPU TPU VM (48 физ. ядер × 2 SMT) генерация упирается в ПСП памяти:
             # число физических ядер избегает барьерной конкуренции гиперпотоков.
-            threads = ncpu // 2 if ncpu >= 32 else max(2, ncpu - 2)
+            # GOD_THREADS — явный оверрайд (резервный мозг на раннере GitHub: все 4 vCPU).
+            threads = int(os.environ.get("GOD_THREADS") or (ncpu // 2 if ncpu >= 32 else max(2, ncpu - 2)))
             cmd += ["-t", str(threads)]
         log("cmd:", " ".join(cmd))
         return subprocess.Popen(cmd, stdout=open(os.path.join(WORK, "server.log"), "w"),
