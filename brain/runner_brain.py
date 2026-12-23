@@ -103,11 +103,38 @@ def dispatch_next():
         log("self-relay не удался (подстрахует cron keeper):", repr(e))
 
 
+def doh_resolve(host):
+    """IPv4 хоста через DNS-over-HTTPS: системный резолвер раннера ловит отрицательный кэш
+    свежего trycloudflare-хоста и минутами отдаёт gaierror (Name or service not known)."""
+    for base in ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve"):
+        try:
+            req = urllib.request.Request(base + "?name=" + urllib.parse.quote(str(host)) + "&type=A",
+                                         headers={"Accept": "application/dns-json",
+                                                  "User-Agent": "god-brain-runner"})
+            j = json.loads(urllib.request.urlopen(req, timeout=15).read())
+            ips = [a["data"] for a in j.get("Answer", []) if a.get("type") == 1]
+            if ips:
+                return ips[0]
+        except Exception as e:
+            log("DoH %s: %r" % (base, e))
+    return None
+
+
 def tunnel_healthy(url):
     try:
         with urllib.request.urlopen(url + "/health", timeout=20) as r:
             return r.status == 200
-    except Exception:
+    except Exception as e:
+        if "gaierror" in repr(e) or "Name or service" in repr(e) or "Temporary failure" in repr(e):
+            try:
+                host = urllib.parse.urlparse(url).hostname
+                ip = doh_resolve(host)
+                if ip:
+                    out = subprocess.run(["curl", "-s", "--max-time", "20", "--resolve", "%s:443:%s" % (host, ip),
+                                          url + "/health"], capture_output=True, text=True, timeout=25)
+                    return out.returncode == 0 and '"ok"' in out.stdout.replace(" ", "")
+            except Exception:
+                pass
         return False
 
 
@@ -141,9 +168,35 @@ def setup_model_patient():
     return paths[0]
 
 
+def self_test_doh(url):
+    """Самопроверка через туннель в обход системного DNS раннера: IP из DoH, curl --resolve
+    сохраняет SNI и проверку сертификата. Возвращает ответ модели."""
+    host = urllib.parse.urlparse(url).hostname
+    ip = doh_resolve(host)
+    if not ip:
+        raise RuntimeError("DoH не зарезолвил " + str(host))
+    body = json.dumps({"messages": [{"role": "user", "content": "Say OK"}],
+                       "max_tokens": 20, "temperature": 0.1})
+    cmd = ["curl", "-s", "--max-time", "300", "--resolve", "%s:443:%s" % (host, ip),
+           "-H", "Content-Type: application/json",
+           "-H", "Authorization: Bearer " + k.API_KEY,
+           "-H", "Origin: https://vasiliad.github.io",
+           "-d", body, url + "/v1/chat/completions"]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=320)
+    if out.returncode != 0:
+        raise RuntimeError("curl self-test rc=%d: %s" % (out.returncode, (out.stderr or out.stdout)[:200]))
+    j = json.loads(out.stdout)
+    content = j["choices"][0]["message"]["content"]
+    if not content:
+        raise RuntimeError("пустой ответ модели")
+    log("DoH self-test ответ:", str(content)[:80], "| через", ip)
+    return content
+
+
 def self_test_patient(url):
-    """kernel.self_test (8 попыток ≈ 75 с) + ещё до 3 кругов: DNS свежего trycloudflare-хоста
-    на раннере иногда не резолвится дольше (второй запуск: gaierror на всех 8 попытках)."""
+    """kernel.self_test (8 попыток ≈ 75 с) до 4 кругов; при DNS-ошибке (gaierror —
+    отрицательный кэш резолвера раннера на свежий trycloudflare-хост) — сразу
+    самопроверка в обход DNS через DoH + curl --resolve (self_test_doh)."""
     last = None
     for n in range(4):
         try:
@@ -151,6 +204,12 @@ def self_test_patient(url):
         except Exception as e:
             last = e
             log("самопроверка: круг %d/4 не прошёл: %r" % (n + 1, e))
+            if "gaierror" in repr(e) or "Name or service" in repr(e):
+                try:
+                    return self_test_doh(url)
+                except Exception as e2:
+                    last = e2
+                    log("самопроверка через DoH не прошла: %r" % (e2,))
             time.sleep(15)
     raise RuntimeError("самопроверка не прошла за 4 круга: " + repr(last))
 
@@ -254,7 +313,7 @@ def main():
             log("туннель мёртв снаружи — перезапускаю cloudflared")
             try:
                 url = k.start_tunnel()
-                k.self_test(url)
+                self_test_patient(url)
                 status = dict(status, url=url)
             except Exception as e:
                 log("переподнять туннель не удалось:", repr(e))
