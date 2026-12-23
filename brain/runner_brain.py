@@ -88,6 +88,20 @@ def tunnel_healthy(url):
         return False
 
 
+def self_test_patient(url):
+    """kernel.self_test (8 попыток ≈ 75 с) + ещё до 3 кругов: DNS свежего trycloudflare-хоста
+    на раннере иногда не резолвится дольше (второй запуск: gaierror на всех 8 попытках)."""
+    last = None
+    for n in range(4):
+        try:
+            return k.self_test(url)
+        except Exception as e:
+            last = e
+            log("самопроверка: круг %d/4 не прошёл: %r" % (n + 1, e))
+            time.sleep(15)
+    raise RuntimeError("самопроверка не прошла за 4 круга: " + repr(last))
+
+
 def latest_llamacpp_no_api():
     """Тег дневной сборки llama.cpp без api.github.com: на раннере общий IP и анонимный
     лимит API исчерпан (403 rate limit exceeded — проверено на первом запуске).
@@ -152,7 +166,7 @@ def main():
         model_path = k.setup_model()
         srv = k.start_server(exe, model_path)
         url = k.start_tunnel()
-        k.self_test(url)
+        self_test_patient(url)
     except Exception as e:
         log("ОШИБКА запуска:", repr(e))
         try:
