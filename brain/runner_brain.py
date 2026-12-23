@@ -175,7 +175,9 @@ def main():
         "| HF_TOKEN:", "есть" if k.HF_TOKEN and not str(k.HF_TOKEN).startswith("__") else "НЕТ")
 
     p = current_pulse() or {}
-    if p.get("ok") and time.time() - (p.get("ts") or 0) < 1500:
+    # Свежесть 10 мин (heartbeat каждые 5 мин, порог одинаков с Check brain health в
+    # brain-keeper.yml): живой пульс → выходим; протухший (мозг упал) → поднимаем заново.
+    if p.get("ok") and time.time() - (p.get("ts") or 0) < 600:
         log("мозг уже жив по пульсу (accel=%s) — резервный раннер не нужен" % p.get("accel"))
         return 0
 

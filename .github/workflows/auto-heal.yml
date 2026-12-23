@@ -5,6 +5,13 @@ on:
     - cron: '0 */6 * * *'   # каждые 6 часов
   workflow_dispatch: {}
 
+# Общая concurrency-группа с keeper (brain-keeper.yml): одновременно один работающий
+# запуск мозга и один pending; pending стартует сразу после конца текущей сессии.
+# Два мозга (два раннера или раннер+Kaggle-хук) в группе одновременно не окажутся.
+concurrency:
+  group: god-brain-runner
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

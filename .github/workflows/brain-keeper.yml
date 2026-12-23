@@ -1,0 +1,50 @@
+name: GOD brain keeper
+
+# Частый cron-держатель резервного мозга на раннере (маркер brain/RUNNER_BRAIN).
+# Штатное расписание auto-heal ('0 */6 * * *') GitHub на этом репо опаздывает на часы
+# (12:00→13:13, 18:00→22:38, 00:00→04:08 — история runs), поэтому эстафета по нему
+# рвётся. Здесь триггер каждые ~6 минут + общая с auto-heal concurrency-группа
+# god-brain-runner: в группе одновременно один работающий запуск мозга и один
+# pending. Пока мозг жив по пульсу — Check brain health = alive, job завершается
+# за секунды (тяжёлые шаги пропущены). Когда сессия отжила бюджет (~5 ч 40 мин,
+# brain/runner_brain.py) — она публикует phase:"starting" и выходит; pending-запуск
+# стартует мгновенно и поднимает мозг заново (~3–4 мин).
+# Ручной запуск: Actions → GOD brain keeper → Run workflow.
+
+on:
+  schedule:
+    - cron: '4-59/6 * * * *'   # каждые 6 минут
+  workflow_dispatch: {}
+
+concurrency:
+  group: god-brain-runner
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  brain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Check brain health
+        id: check
+        run: |
+          BRAIN=$(curl -sL --max-time 15 "https://huggingface.co/datasets/arabyan/god-brain-status/resolve/main/brain.json")
+          OK=$(echo "$BRAIN" | python3 -c "import json,sys,time;d=json.load(sys.stdin);print('alive' if d.get('ok') and (time.time()-d.get('ts',0))<600 else 'dead')")
+          echo "status=$OK" >> "$GITHUB_OUTPUT"
+          echo "brain health: $OK"
+      - if: steps.check.outputs.status != 'alive'
+        uses: actions/checkout@v4
+      - if: steps.check.outputs.status != 'alive'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - if: steps.check.outputs.status != 'alive'
+        run: pip install --quiet huggingface_hub
+      - name: Brain (если мёртв)
+        if: steps.check.outputs.status != 'alive'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python -u brain/runner_brain.py
