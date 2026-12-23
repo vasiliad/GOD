@@ -1986,7 +1986,7 @@ async function brainAsk(ep, key, model, system, user, temperature, max_tokens, e
   const hdr = { "Content-Type":"application/json" };
   if(key) hdr["Authorization"] = "Bearer "+key;
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 180000);   // холодный старт модели измеряли до 114 с — 75 с обрывали живые ответы
+  const timer = setTimeout(() => ac.abort(), 300000);   // холодный старт модели измеряли до 114 с — 75 с обрывали живые ответы; резервный мозг на CPU-раннере GitHub: генерация ~3.3 ток/с, префилл ~23 ток/с — 300 с, чтобы полный 6-секционный ответ укладывался
   let r, text;
   try{
     r = await fetch(ep, { method:"POST", headers:hdr, body:JSON.stringify(body), signal:ac.signal });
@@ -2001,7 +2001,7 @@ async function brainAsk(ep, key, model, system, user, temperature, max_tokens, e
     text = await readStream(r);          // таймаут покрывает и чтение потока, не только установку соединения
   }catch(e){
     brainRefresh();   // туннель мог смениться — сразу обновляем адрес для следующей попытки
-    if(e && e.name === "AbortError") throw new Error("мозг не ответил за 180 с (туннель мог смениться)");
+    if(e && e.name === "AbortError") throw new Error("мозг не ответил за 300 с (туннель мог смениться)");
     throw e;
   }finally{ clearTimeout(timer); }
   return text;
